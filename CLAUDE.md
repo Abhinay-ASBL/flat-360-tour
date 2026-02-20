@@ -4,60 +4,81 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Running the project
 
-The app **must be served over HTTP** — WebGL (Three.js/PSV) blocks loading local images over `file://`. Start a local server:
-
 ```bash
 cd /Users/padidamabhinay/Desktop/Projects/flat-360-tour
-python3 -m http.server 8080
-# then open http://localhost:8080
+npm run dev
+# then open http://localhost:3000
 ```
 
-There is no build step, bundler, or package.json. All dependencies load from jsDelivr CDN at runtime via an ES module importmap in `index.html`.
+For production build:
+```bash
+npm run build
+npm run start
+```
+
+## Tech stack
+
+- **Next.js 15** (App Router) — React framework, SSR/SSG
+- **React 19 + TypeScript** — component model and type safety
+- **Photo Sphere Viewer v5** (`@photo-sphere-viewer/core` + `markers-plugin`) — renders images inside a Three.js WebGL sphere; provides the 360° look-around camera
+- **Three.js** — PSV's rendering backend, resolved from npm
+- **npm** — package manager
 
 ## Architecture
 
-### Technology stack
-- **Photo Sphere Viewer v5** (`@photo-sphere-viewer/core` + `markers-plugin`) — renders images inside a Three.js WebGL sphere; provides the 360° look-around camera
-- **Three.js** — PSV's rendering backend, resolved via importmap
-- No framework, no bundler — plain HTML/CSS/JS ES modules
-
 ### File layout
 ```
-index.html      — All DOM structure + PSV importmap + CDN CSS links
-css/style.css   — All styles (HUD, floor plan, bottom sheets, info card, marker animations)
-js/tour.js      — All application logic (ES module, type="module")
-images/         — Room photos served as panorama backgrounds
+app/
+  layout.tsx      — Root layout: Next.js fonts, PSV CSS, metadata, viewport
+  page.tsx        — Server component → renders TourClientWrapper
+  globals.css     — All styles (HUD, floor plan, bottom sheets, info card, markers)
+
+components/
+  TourClientWrapper.tsx  — 'use client' wrapper; dynamic-imports TourApp (ssr:false)
+  TourApp.tsx            — Main client component: PSV init, all state, all logic
+  HUD.tsx                — Top bar (room name, auto-rotate, fullscreen)
+  FloorPlan.tsx          — Bottom strip with room navigation nodes
+  InfoCard.tsx           — Modal shown when a blue pin is clicked
+  PinSheet.tsx           — Bottom sheet: add a new pin
+  EditSheet.tsx          — Bottom sheet: edit an existing pin
+
+lib/
+  types.ts        — TypeScript interfaces: Room, NavLink, Pin, Coords
+  rooms.ts        — ROOMS array + ROOM_MAP lookup
+  pins.ts         — localStorage helpers: loadPins, savePins, genId
+
+public/images/    — Room panorama JPEGs (served at /images/*.jpg)
 ```
 
-### How the 360° viewer works
-PSV loads each room's `.jpg` file as an equirectangular texture mapped to the inside of a WebGL sphere. The camera sits at the center; dragging rotates the camera. Images are **flat rectangular photos** (not true 360° panoramas), so they are stretched to fill the sphere — this is intentional for the immersive feel.
+### Why TourApp uses dynamic import (ssr: false)
+PSV creates a Three.js WebGL context on mount — it requires `window`, `document`,
+and the Canvas API. These don't exist during Next.js server-side rendering, so
+TourApp is loaded only in the browser via `next/dynamic` with `ssr: false`.
+The `TourClientWrapper` component (marked `'use client'`) owns this dynamic import
+because Next.js 15 requires `ssr: false` to live inside a Client Component.
 
-### Data flow in `js/tour.js`
+### Data flow in TourApp.tsx
 
-**Rooms** are defined in the `ROOMS` array at the top of the file. Each room has:
-- `id`, `name`, `panorama` (image path)
+**Rooms** are defined in `lib/rooms.ts`. Each room has:
+- `id`, `name`, `panorama` (path under `/public/images/`)
 - `links[]` — navigation hotspots, each with a target room `id`, display `label`, and `yaw`/`pitch` in **radians**
 
-`ROOM_MAP` is a lookup object derived from `ROOMS` for O(1) access by id.
+**Pins** (user-added info points) are stored in `localStorage` under the key `tour_pins_v3`.
+Each pin: `{ id, roomId, yaw, pitch, title, description, imageUrl }`.
 
-**Pins** (user-added info points) are stored in `localStorage` under the key `tour_pins_v3`. Each pin has `{ id, roomId, yaw, pitch, title, description, imageUrl }`. Yaw/pitch are stored in **radians**.
+**State in TourApp**: React `useState` drives all UI re-renders.
+Shadow `useRef` copies (`currentRoomRef`, `pinsRef`, `pickModeRef`) let PSV event
+handlers (which close over stale values) always read the latest state without
+re-registering listeners.
 
-**Markers** are PSV marker objects. Two types exist, distinguished by their `data` property:
+**Marker HTML** is plain HTML string templates inserted by PSV's MarkersPlugin.
+Two types, distinguished by `marker.data`:
 - Navigation: `data: { nav: roomId }` → calls `navigateTo()`
-- Info pin: `data: { pinId }` → calls `openInfoCard()`
-
-The `allMarkers(roomId)` function combines both types and is called via `mp.setMarkers()` whenever the room changes or pins are modified.
-
-### UI panels and state
-All overlay panels (pick mode, pin sheet, edit sheet, info card) toggle visibility with `show(el)` / `hide(el)` which add/remove the `hidden` CSS class. The `closeAll()` function hides all panels at once (called before navigation and on Escape).
-
-`pickMode` (boolean) gates the PSV `click` event handler so panorama clicks only register coordinates during active pick mode.
-
-`busyNav` (boolean) prevents overlapping room transitions.
+- Info pin:   `data: { pinId }` → calls `openInfoCard()`
 
 ### Adding a new room
-1. Add a JPEG to `images/`
-2. Add an entry to the `ROOMS` array in `js/tour.js` with `id`, `name`, `panorama`, and `links`
+1. Add a JPEG to `public/images/`
+2. Add an entry to the `ROOMS` array in `lib/rooms.ts` with `id`, `name`, `panorama`, and `links`
 3. Add reciprocal link entries in the adjacent rooms' `links` arrays
 4. Yaw values: `0` = forward, `Math.PI` = behind, `Math.PI/2` = right, `-Math.PI/2` = left
 5. Pitch `-0.38` places hotspots at floor level (visible when looking slightly down)
@@ -65,4 +86,4 @@ All overlay panels (pick mode, pin sheet, edit sheet, info card) toggle visibili
 ### Marker positioning reference
 - `pitch: -0.12` — default camera tilt on room load (slightly downward)
 - `pitch: -0.38` — floor hotspot height (~22° below horizon)
-- Yaw/pitch in PSV are always in **radians** in JavaScript; conversion helpers `r2d` and `d2r` exist in `tour.js`
+- Yaw/pitch in PSV are always in **radians**
